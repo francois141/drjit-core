@@ -1025,6 +1025,17 @@ static void jitc_cuda_render(Variable *v) {
                     "    shr.$t $v, $v, %r3;\n", a1, a1, v, v, a0);
             break;
 
+        case VarKind::Pcg32Mix:
+            // Distribute >> 27 over XOR so both shifts can issue independently.
+            fmt("    shr.u64 %rd3, $v, 45;\n"
+                "    shr.u64 $v, $v, 27;\n"
+                "    xor.b64 $v, %rd3, $v;\n", a0, v, a0, v, v);
+            break;
+
+        case VarKind::Rotr32:
+            fmt("    shf.r.wrap.b32 $v, $v, $v, $v;\n", v, a0, a0, a1);
+            break;
+
         case VarKind::RcpApprox:
             fmt("    rcp.approx.ftz.$t $v, $v;\n", v, v, a0);
             break;

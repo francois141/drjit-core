@@ -231,6 +231,7 @@ const char *var_kind_name[(int) VarKind::Count] {
 
     // Shifts
     "shl", "shr",
+    "pcg32_mix", "rotr32",
 
     // Fast approximations
     "rcp", "rcp.approx", "rsqrt.approx",

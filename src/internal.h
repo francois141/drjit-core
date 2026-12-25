@@ -88,6 +88,9 @@ enum class VarKind : uint32_t {
     // Shifts
     Shl, Shr,
 
+    // PCG32 output permutation (CUDA)
+    Pcg32Mix, Rotr32,
+
     // Fast approximations
     Rcp, RcpApprox, RSqrtApprox,
 

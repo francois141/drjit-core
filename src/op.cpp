@@ -1521,6 +1521,43 @@ template <typename T> T eval_or(T v0, T v1) {
 
 static bool eval_or(bool v0, bool v1) { return v0 || v1; }
 
+static bool jitc_is_shr_u64(Variable *v, uint32_t amount) {
+    if ((VarKind) v->kind != VarKind::Shr || (VarType) v->type != VarType::UInt64)
+        return false;
+    Variable *shift = jitc_var(v->dep[1]);
+    return shift->is_literal() && shift->literal == amount;
+}
+
+// Recognize (x >> r) | (x << uint32_t(-int32_t(r) & 31)) in PCG32.
+static bool jitc_is_rotr32(Variable *right, Variable *left) {
+    if ((VarKind) right->kind != VarKind::Shr ||
+        (VarKind) left->kind != VarKind::Shl ||
+        right->dep[0] != left->dep[0])
+        return false;
+
+    // The funnel shift wraps both counts. Prove r is in [0, 31] by
+    // checking that it extracts the top five bits of a 64-bit state.
+    Variable *r = jitc_var(right->dep[1]);
+    if ((VarKind) r->kind != VarKind::Cast ||
+        !jitc_is_shr_u64(jitc_var(r->dep[0]), 59))
+        return false;
+
+    Variable *amount = jitc_var(left->dep[1]);
+    if ((VarKind) amount->kind != VarKind::Bitcast)
+        return false;
+    Variable *masked = jitc_var(amount->dep[0]);
+    if ((VarKind) masked->kind != VarKind::And ||
+        (VarType) masked->type != VarType::Int32)
+        return false;
+    Variable *mask = jitc_var(masked->dep[1]), *neg = jitc_var(masked->dep[0]);
+    if (!mask->is_literal() || mask->literal != 31 ||
+        (VarKind) neg->kind != VarKind::Neg)
+        return false;
+    Variable *arg = jitc_var(neg->dep[0]);
+    return (VarKind) arg->kind == VarKind::Bitcast &&
+           arg->dep[0] == right->dep[1];
+}
+
 uint32_t jitc_var_or(uint32_t a0, uint32_t a1) {
     auto [info, v0, v1] = jitc_var_check("jit_var_or", a0, a1);
 
@@ -1537,6 +1574,16 @@ uint32_t jitc_var_or(uint32_t a0, uint32_t a1) {
             result = jitc_var_resize(a1, info.size);
         else if ((jitc_is_bool(v0) && jitc_is_one(v0)) || jitc_is_zero(v1))
             result = jitc_var_resize(a0, info.size);
+    }
+
+    if (!result && info.size && jitc_is_cuda(info.backend) &&
+        info.type == VarType::UInt32 &&
+        (jitc_flags() & (uint32_t) JitFlag::ConstantPropagation) &&
+        jitc_is_rotr32(v0, v1)) {
+        uint32_t x = v0->dep[0], r = v0->dep[1];
+        result = jitc_var_new_node_2(info.backend, VarKind::Rotr32, info.type,
+                                     info.size, info.symbolic, x, jitc_var(x),
+                                     r, jitc_var(r));
     }
 
     if (!result && info.size)
@@ -1629,6 +1676,17 @@ uint32_t jitc_var_shr(uint32_t a0, uint32_t a1) {
                 info, [](auto l0, auto l1) { return eval_shr(l0, l1); }, v0, v1);
         else if (jitc_is_zero(v0) || jitc_is_zero(v1))
             result = jitc_var_resize(a0, info.size);
+        else if (jitc_is_cuda(info.backend) && info.type == VarType::UInt64 &&
+                 (VarKind) v0->kind == VarKind::Xor &&
+                 v1->is_literal() && v1->literal == 27) {
+            // PCG32: ((x >> 18) ^ x) >> 27
+            Variable *shift = jitc_var(v0->dep[0]);
+            uint32_t x = v0->dep[1];
+            if (jitc_is_shr_u64(shift, 18) && shift->dep[0] == x)
+                result = jitc_var_new_node_1(info.backend, VarKind::Pcg32Mix,
+                                             info.type, info.size, info.symbolic,
+                                             x, jitc_var(x));
+        }
     }
 
     if (!result && info.size)

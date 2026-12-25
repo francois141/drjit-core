@@ -744,3 +744,41 @@ static void test08_debug_locations_llvm() {
 
 static int test08_debug_locations_registered =
     test_register("test08_debug_locations_llvm", test08_debug_locations_llvm);
+
+TEST_CUDA_FP32(09_pcg32) {
+    using UInt64 = Array<uint64_t>;
+    uint64_t states[32];
+    for (uint32_t i = 0; i < 32; ++i)
+        states[i] = (uint64_t(i) << 59) | 0x05a3c79d82f641ebull;
+
+    uint32_t flags = jit_flags();
+    jit_set_flag(JitFlag::KernelHistory, true);
+    UInt64 state = UInt64::copy(states, 32);
+    auto run = [&](uint32_t shift, uint32_t mask) {
+        uint64_t start = jit_kernel_history_begin();
+        UInt32 x = UInt32(((state >> 18) ^ state) >> 27),
+               r = UInt32(state >> shift);
+        UInt32 result = (x >> r) | (x << UInt32((-Int32(r)) & Int32(mask)));
+        result.eval();
+        KernelHistory *h = jit_kernel_history_end(start);
+        jit_assert(jit_kernel_history_size(h) == 1);
+        std::string source = jit_kernel_history_source(h, 0);
+        jit_kernel_history_free(h);
+
+        for (uint32_t i = 0; i < 32; ++i) {
+            uint64_t s = states[i];
+            uint32_t word = uint32_t(((s >> 18) ^ s) >> 27),
+                     count = uint32_t(s >> shift);
+            // PTX shr.u32 returns zero for counts of 32 or more.
+            uint32_t expected = (count < 32 ? word >> count : 0u) |
+                                (word << ((0u - count) & mask));
+            jit_assert(result.read(i) == expected);
+        }
+        jit_assert(source.find(", 45;") != std::string::npos);
+        return source.find("shf.r.wrap.b32") != std::string::npos;
+    };
+    jit_assert(run(59, 31));
+    jit_assert(!run(58, 31)); // Count may exceed 31
+    jit_assert(!run(59, 15)); // Wrong mask
+    jit_set_flags(flags);
+}
